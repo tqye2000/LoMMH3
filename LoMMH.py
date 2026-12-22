@@ -231,6 +231,8 @@ class Config:
     height: int = 544                 # multiple of 32
     width: int = 960                  # multiple of 32; 960×544 ≈ 2.3× faster than 1344×768
     steps: int = 30                   # denoising steps (lower = faster / rougher)
+    shift: float | None = None        # video flow shift (checkpoint default 12.0)
+    audio_shift: float | None = None  # audio flow shift (checkpoint default 3.0)
     seed: int = 42
     strategy: str = "max_gpu"
     device: str = "cuda"              # "mps" for Apple Silicon
@@ -377,6 +379,15 @@ def _apply_loras(pipe, config: Config) -> None:
     for param_name, param in denoiser.named_parameters():
         if "lora_" in param_name and param.dtype != torch.bfloat16:
             param.data = param.data.to(torch.bfloat16)
+
+
+def _apply_flow_shift(pipe, config: Config) -> None:
+    """Override the video/audio sigma shifts on the denoiser ``pipe``'s schedulers."""
+    for name, shift in (("scheduler", config.shift), ("audio_scheduler", config.audio_shift)):
+        if shift is not None:
+            getattr(pipe, name).set_shift(shift)
+            if _is_main_process():
+                print(f"[MiniMax-H3] {name} shift -> {shift}")
 
 
 def move_conditioning_state(state, device: torch.device):
@@ -612,6 +623,7 @@ def _build_max_gpu(config: Config):
     generator_pipe.update_components(transformer=transformer)
     generator_pipe.load_components(dtype=torch.bfloat16)
     _apply_loras(generator_pipe, config)
+    _apply_flow_shift(generator_pipe, config)
 
     # Stages 3 & 4: video / audio decoding (decoder GPU).
     video_decoder = video_decode_block.init_pipeline(MODEL_INDEX)
@@ -699,6 +711,7 @@ def _build_max_gpu_ref2va(config: Config) -> "_Ref2VASplit":
     denoiser.update_components(transformer_ref=transformer_ref)
     denoiser.load_components(dtype=torch.bfloat16)
     _apply_loras(denoiser, config)
+    _apply_flow_shift(denoiser, config)
 
     # Stage 4: video + audio decoding (same VAEs, reused on the decoder GPU).
     decoder = _stage(lambda name: name.startswith("decode"))
@@ -737,6 +750,7 @@ def _build_bf16_single(config: Config):
     _apply_reference_short_edge(pipe, config)
     pipe.load_components(workflow=_workflow_for(config), dtype=torch.bfloat16)
     _apply_loras(pipe, config)
+    _apply_flow_shift(pipe, config)
     return pipe
 
 
@@ -756,6 +770,7 @@ def _build_multi_gpu(config: Config):
     pipe = workflow.init_pipeline(MODEL_INDEX, components_manager=manager)
     pipe.load_components(dtype=torch.bfloat16)
     _apply_loras(pipe, config)
+    _apply_flow_shift(pipe, config)
     return conditioner, pipe   # caller must chain manually
 
 
@@ -778,6 +793,7 @@ def _build_auto_offload(config: Config):
         )
     pipe.load_components(workflow=_workflow_for(config), dtype=torch.bfloat16)
     _apply_loras(pipe, config)
+    _apply_flow_shift(pipe, config)
 
     # The denoiser partition ref2va reads is ``transformer_ref``; fl2va/t2va read
     # ``transformer``. Stream whichever one this workflow loaded.
@@ -937,7 +953,8 @@ def _print_run_header(config: Config, mode: str) -> None:
             print(f"[MiniMax-H3]          - {path}")
     print(
         f"[MiniMax-H3] Frames: {config.num_frames} (~{config.duration_s:.1f}s @ {FPS}fps)"
-        f"  Size: {config.width}×{config.height}  Steps: {config.steps}  Seed: {config.seed}\n"
+        f"  Size: {config.width}×{config.height}  Steps: {config.steps}  Seed: {config.seed}"
+        f"  Shift: {config.shift or 12.0}/{config.audio_shift or 3.0}\n"
     )
 
 
@@ -1035,6 +1052,7 @@ def _run_context_parallel(plan: "_ContextParallelPlan", config: Config) -> tuple
         denoiser.update_components(transformer=transformer)
     denoiser.load_components(dtype=torch.bfloat16)
     _apply_loras(denoiser, config)
+    _apply_flow_shift(denoiser, config)
     _enable_context_parallel(transformer, plan.world_size)
 
     state = move_conditioning_state(state, device)
@@ -1204,6 +1222,8 @@ def save_output(
             "height": config.height,
             "width": config.width,
             "steps": config.steps,
+            "shift": config.shift,
+            "audio_shift": config.audio_shift,
             "seed": config.seed,
             "strategy": config.strategy,
             "reference_short_edge": config.reference_short_edge,
@@ -1291,7 +1311,20 @@ def parse_args() -> Config:
     )
     parser.add_argument("--height", type=int, default=defaults.height, help="Frame height (mult. of 32)")
     parser.add_argument("--width", type=int, default=defaults.width, help="Frame width (mult. of 32)")
-    parser.add_argument("--steps", type=int, default=defaults.steps, help="Denoising steps")
+    parser.add_argument(
+        "--steps", type=int, default=defaults.steps,
+        help="Denoising steps: sigma grid points incl. the final 0, so N steps = N-1 "
+             "transformer evaluations (a '4-step' turbo LoRA needs --steps 5).",
+    )
+    parser.add_argument(
+        "--shift", type=float, default=defaults.shift, metavar="S",
+        help="Video flow shift (checkpoint default 12.0). Set it to a turbo LoRA's "
+             "recommended value.",
+    )
+    parser.add_argument(
+        "--audio-shift", dest="audio_shift", type=float, default=defaults.audio_shift,
+        metavar="S", help="Audio flow shift (checkpoint default 3.0).",
+    )
     parser.add_argument("--seed", type=int, default=defaults.seed, help="RNG seed")
     parser.add_argument(
         "--strategy", default=defaults.strategy, choices=STRATEGIES, help=strategy_help,
@@ -1343,6 +1376,8 @@ def parse_args() -> Config:
         height=args.height,
         width=args.width,
         steps=args.steps,
+        shift=args.shift,
+        audio_shift=args.audio_shift,
         seed=args.seed,
         strategy=args.strategy,
         output_dir=Path(args.output_dir),
@@ -1383,6 +1418,9 @@ def _validate_config(config: Config) -> None:
             import peft  # noqa: F401
         except ImportError:
             raise SystemExit("[MiniMax-H3] --lora needs PEFT: pip install peft") from None
+    for flag, shift in (("--shift", config.shift), ("--audio-shift", config.audio_shift)):
+        if shift is not None and shift <= 0:
+            raise SystemExit(f"[MiniMax-H3] {flag} must be positive; got {shift}.")
     if not config.has_references:
         return
     if config.image is not None:

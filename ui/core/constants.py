@@ -17,6 +17,8 @@ DIM_MULTIPLE = 32
 MIN_DIM = 256
 MAX_DIM = 2048
 MAX_STEPS = 100
+MIN_SHIFT = 0.1
+MAX_SHIFT = 50.0
 SEED_MAX = 2**32 - 1
 
 # Per-generation UI limit; the model itself accepts up to 9 reference images.

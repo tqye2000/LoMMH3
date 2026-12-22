@@ -13,6 +13,7 @@ Generation is offline after the required model files are present. The script rew
 - Video editing (`ref2va`): text-driven changes to an existing clip, such as a new hairstyle, while keeping its people, framing and soundtrack (see [Video editing](#video-editing-with-ref2va))
 - Int8 quantisation and CPU/group offloading for smaller GPUs
 - Optional LoRA adapters (`--lora PATH[:SCALE]`, stackable) on every strategy, including the int8 ones
+- Few-step turbo LoRAs via adjustable flow shifts (`--shift`, `--audio-shift`; see [Turbo LoRAs](#turbo-few-step-loras))
 - Explicit multi-GPU placement for the `max_gpu` strategy (needs ~64 GB/GPU; see note below)
 - Context-parallel single-clip acceleration across GPUs with the `context_parallel` strategy (requires WSL2 or Linux — needs NCCL, which the Windows PyTorch wheels don't include)
 - MP4 output with the model-generated audio track, plus a JSON run log per clip
@@ -242,7 +243,31 @@ Download more with the Windows venv (WSL's TLS setup rejects the Hub certificate
 wsl -d Ubuntu -- bash -lc 'cp /mnt/d/hf_models/loras/*.safetensors ~/minimax-ui-data/loras/'
 ```
 
-Avoid distillation ("Turbo", 4/8-step) LoRAs for now: they need CFG disabled and a custom scheduler shift, which `LoMMH.py` does not expose. Also avoid LoRAs trained on a pruned checkpoint.
+Avoid LoRAs trained on a pruned checkpoint.
+
+### Turbo (few-step) LoRAs
+
+Step-distillation LoRAs cut generation from ~30 to 4–8 model passes. MiniMax-H3 is guidance-distilled (no CFG, one forward pass per step), so no guidance setting is needed; set the step count and the flow shifts the LoRA was trained with.
+
+| LoRA | Passes | Workflows | Shift (video / audio) |
+| --- | --- | --- | --- |
+| [lightx2v/Minimax-h3-Turbo](https://huggingface.co/lightx2v/Minimax-h3-Turbo) (v1.2, 768p) | 8 | t2va, fl2va | see model card |
+| [larryvrh/MiniMax-H3-Turbo-Lora](https://huggingface.co/larryvrh/MiniMax-H3-Turbo-Lora) (`v4_step600_ema`) | 4–8 (6–8 best) | t2va, fl2va | see model card |
+| [Pika-Labs/Pika-H3-Flex-Turbo-LoRA](https://huggingface.co/Pika-Labs/Pika-H3-Flex-Turbo-LoRA) | 2 / 4 / 8 (per file) | `*_fl2va` files: t2va, fl2va; `*_ref2va` files: ref2va | 6 / 3 (FL2VA), 12 / 3 (Ref2VA) |
+
+- **`--steps` counts sigma grid points including the final 0**, so `--steps N` runs N-1 transformer passes. A "4-step" LoRA needs `--steps 5`, an "8-step" one `--steps 9`.
+- **`--shift S` / `--audio-shift S`** override the video (default 12.0) and audio (default 3.0) flow shifts. A higher shift spends more steps at high noise, where layout and motion are decided. A LoRA run at a shift it was not trained with tends to blur, smear or break.
+- Keep the turbo LoRA at scale 1.0. Avoid stacking strong style/motion LoRAs on top, and expect weaker audio below about 6 passes.
+
+```bash
+~/minimax-venv/bin/python LoMMH.py \
+  --strategy context_parallel \
+  --prompt-file project_3/prompt_1.txt \
+  --reference-image images/cl.jpg \
+  --lora /mnt/d/hf_models/loras/pika_h3_flex_turbo_4step_ref2va.safetensors \
+  --steps 5 --shift 12 --audio-shift 3 \
+  --output turbo.mp4
+```
 
 Notes:
 
@@ -319,8 +344,9 @@ wsl -d Ubuntu -- bash /mnt/d/TQYE/Experiments/MiniMax/ui/run_ui.sh   # equivalen
   snapshot and `transformer_ref` partition, GPU memory), and the global job queue.
 - **Projects and steps:** each project holds an ordered list of steps with
   project-wide default parameters. A step has a mode (`t2va`, `fl2va`, `ref2va`),
-  a UTF-8 prompt, generation parameters (frames, size, steps, seed, strategy,
-  reference short edge, LoRAs), and validation before queueing.
+  a UTF-8 prompt, generation parameters (frames, size, steps, video/audio shift,
+  seed, strategy, reference short edge, LoRAs), and validation before queueing.
+  Leave the shift fields empty to keep the model defaults (12 / 3).
 - **Image pool:** upload reference images to the project (validated and stored
   immutably with thumbnails), then pick them into a step's slots. `ref2va` steps
   have up to 4 ordered slots (the model allows 9); `fl2va` uses one first-frame slot.
@@ -433,7 +459,9 @@ and clips without audio contribute silence.
 | `--reference-video-short-edge PX` | 768 | Short edge (≥64) reference videos are resized to before encoding, independent of `--width`/`--height`. Lower it to avoid conditioner OOMs. |
 | `--frames N` | 345 | Requested frame count at 24 fps; automatically snapped to a valid value. |
 | `--height N` / `--width N` | 544 / 960 | Output dimensions; use multiples of 32. |
-| `--steps N` | 30 | Number of denoising steps. Lower values are faster but lower quality. |
+| `--steps N` | 30 | Denoising steps (sigma grid points incl. the final 0, so N-1 transformer passes). Lower values are faster but lower quality. |
+| `--shift S` | 12.0 | Video flow shift. Set it to a turbo LoRA's recommended value. |
+| `--audio-shift S` | 3.0 | Audio flow shift. |
 | `--seed N` | 42 | Random seed. |
 | `--strategy NAME` | `max_gpu` | `max_gpu`, `context_parallel`, `auto_offload`, `bf16_single`, or `multi_gpu`. |
 | `--output-dir PATH` | `outputs` | Destination directory. |
@@ -577,7 +605,7 @@ Each output is an MP4 containing the generated video and audio. A JSON run log w
 - **`context_parallel` fails with "Distributed package doesn't have NCCL built in":** run it under WSL2/Linux, not native Windows.
 - **`--lora` fails with a size mismatch:** the LoRA was trained against a pruned checkpoint and does not fit the full MiniMax-H3 model.
 - **`--lora needs PEFT`:** install it in the GPU venv (`~/minimax-venv/bin/pip install peft`).
-- **Slow generation:** reduce `--steps` and resolution, or use `context_parallel` across several GPUs (WSL2/Linux).
+- **Slow generation:** reduce `--steps` and resolution, use a [turbo LoRA](#turbo-few-step-loras), or use `context_parallel` across several GPUs (WSL2/Linux).
 
 ## Credits
 

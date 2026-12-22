@@ -44,7 +44,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     for flag in ("--strategy", "--prompt-file", "--frames", "--width", "--height", "--steps", "--seed",
                  "--output-dir", "--output", "--run-id", "--progress-jsonl", "--image",
-                 "--reference-short-edge", "--reference-video-short-edge"):
+                 "--reference-short-edge", "--reference-video-short-edge", "--shift", "--audio-shift"):
         parser.add_argument(flag)
     parser.add_argument("--reference-image", action="append", default=[])
     parser.add_argument("--reference-video", action="append", default=[])

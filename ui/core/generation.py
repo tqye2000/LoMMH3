@@ -45,6 +45,9 @@ def validate_params(params: GenParams, mode: str) -> list[str]:
         )
     if not 1 <= params.steps <= C.MAX_STEPS:
         errors.append(f"Steps must be between 1 and {C.MAX_STEPS}.")
+    for label, shift in (("Video shift", params.shift), ("Audio shift", params.audio_shift)):
+        if shift is not None and not C.MIN_SHIFT <= shift <= C.MAX_SHIFT:
+            errors.append(f"{label} must be between {C.MIN_SHIFT:g} and {C.MAX_SHIFT:g}.")
     if params.seed != "random" and not 0 <= params.seed <= C.SEED_MAX:
         errors.append(f"Seed must be between 0 and {C.SEED_MAX}, or random.")
     if params.strategy not in C.STRATEGIES:
@@ -236,6 +239,10 @@ def build_command(
             cmd += ["--reference-video-short-edge", str(p.reference_video_short_edge)]
     for lora in p.loras:
         cmd += ["--lora", f"{settings.lora_path / lora.name}:{lora.scale}"]
+    if p.shift is not None:
+        cmd += ["--shift", str(p.shift)]
+    if p.audio_shift is not None:
+        cmd += ["--audio-shift", str(p.audio_shift)]
     return cmd
 
 

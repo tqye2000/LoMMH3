@@ -39,6 +39,8 @@ class GenParams(_Model):
     height: int = 576
     frames: int = C.MAX_FRAMES
     steps: int = 40
+    shift: float | None = None  # None = checkpoint default (video 12.0)
+    audio_shift: float | None = None  # None = checkpoint default (audio 3.0)
     seed: int | Literal["random"] = "random"
     strategy: str = "context_parallel"
     cp_world_size: int = 4
