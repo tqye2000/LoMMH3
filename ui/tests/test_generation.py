@@ -178,6 +178,25 @@ def test_lora_choices_are_validated_and_passed(service: Service, tmp_path: Path)
     assert "--lora" not in cmd
 
 
+def test_flow_shifts_are_validated_and_passed(service: Service, tmp_path: Path) -> None:
+    project = service.create_project("Shift")
+    step = service.add_step(project.id)
+    service.save_prompt(project.id, step.id, "A turbo run.")
+    job = service.run_step(project.id, step.id)
+    cmd = build_command(service.settings, job, service.store.project_dir(project.id), tmp_path / "j", tmp_path / "t")
+    assert "--shift" not in cmd and "--audio-shift" not in cmd
+
+    service.update_step(project.id, step.id, params={"shift": 0, "audio_shift": 99})
+    errors = " ".join(service.validate_step(project.id, step.id))
+    assert "Video shift" in errors and "Audio shift" in errors
+
+    service.update_step(project.id, step.id, params={"shift": 6.0, "audio_shift": 3.0})
+    job = service.run_step(project.id, step.id)
+    cmd = build_command(service.settings, job, service.store.project_dir(project.id), tmp_path / "j", tmp_path / "t")
+    assert cmd[cmd.index("--shift") + 1] == "6.0"
+    assert cmd[cmd.index("--audio-shift") + 1] == "3.0"
+
+
 def test_env_strips_secrets(service: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("SOME_SERVICE_TOKEN", "x")

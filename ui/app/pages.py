@@ -132,6 +132,10 @@ def param_form(
                            step=C.DIM_MULTIPLE, format="%d")
         frames = ui.select(frame_options, value=C.snap_frames(params.frames), label="Frames")
         steps = ui.number("Steps", value=params.steps, min=1, max=C.MAX_STEPS, step=1, format="%d")
+        shift = ui.number("Video shift", value=params.shift, min=C.MIN_SHIFT, max=C.MAX_SHIFT, step=0.5,
+                          placeholder="default 12")
+        audio_shift = ui.number("Audio shift", value=params.audio_shift, min=C.MIN_SHIFT, max=C.MAX_SHIFT,
+                                step=0.5, placeholder="default 3")
         seed = ui.input("Seed", value=str(params.seed), placeholder="random or a number")
         strategy = ui.select(dict(C.STRATEGY_LABELS), value=params.strategy, label="Strategy")
         gpus = ui.number("GPUs", value=params.cp_world_size, min=C.MIN_CP_WORLD_SIZE,
@@ -192,6 +196,7 @@ def param_form(
         return {
             "width": as_int(width.value), "height": as_int(height.value), "frames": frames.value,
             "steps": as_int(steps.value),
+            "shift": shift.value, "audio_shift": audio_shift.value,
             "seed": "random" if seed_text in ("", "random") else (int(seed_text) if seed_text.isdigit() else seed_text),
             "strategy": strategy.value, "cp_world_size": as_int(gpus.value),
             "reference_short_edge": as_int(ref_edge.value),
